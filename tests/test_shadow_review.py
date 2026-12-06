@@ -7,8 +7,26 @@ import unittest
 from pathlib import Path
 
 from app.database import init_db
-from app.shadow_review import form_to_annotation_input, parse_tristate_choice
+from app.shadow_review import (
+    MAX_CORRECTED_DRUG_NAME_LENGTH,
+    MAX_OWNER_NOTES_LENGTH,
+    form_to_annotation_input,
+    parse_tristate_choice,
+)
 from fastapi.testclient import TestClient
+
+LOCAL_REVIEW_TEST_HEADERS = {
+    "Authorization": "Basic cmV2aWV3OnRlc3QtbG9jYWwtcmV2aWV3LXRva2Vu"
+}
+
+
+class AuthorizedTestClient(TestClient):
+    def __init__(self, app, **kwargs):
+        kwargs.setdefault("headers", LOCAL_REVIEW_TEST_HEADERS)
+        super().__init__(app, **kwargs)
+
+
+TestClient = AuthorizedTestClient
 
 
 def _insert_shadow_ok_message(
@@ -94,6 +112,7 @@ class ShadowReviewRouteTests(unittest.TestCase):
                 "DATABASE_PATH",
                 "BALE_REPLY_TEXT",
                 "BALE_WEBHOOK_SECRET",
+                "BALE_LOCAL_REVIEW_TOKEN",
             )
         }
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -107,6 +126,7 @@ class ShadowReviewRouteTests(unittest.TestCase):
         os.environ["DATABASE_PATH"] = "test.db"
         os.environ["BALE_REPLY_TEXT"] = "سلام"
         os.environ["BALE_WEBHOOK_SECRET"] = "test-secret"
+        os.environ["BALE_LOCAL_REVIEW_TOKEN"] = "test-local-review-token"
 
         init_db()
         import app.main as main_module
@@ -202,6 +222,23 @@ class ShadowReviewRouteTests(unittest.TestCase):
         self.assertIsNotNone(listed["annotation"])
         self.assertFalse(listed["annotation"]["drug_name_ok"])
 
+    def test_shadow_review_form_rejects_overlong_text_fields(self):
+        stored_message_id = self._seed_shadow_message()
+        overlong_fields = [
+            ("corrected_drug_name", MAX_CORRECTED_DRUG_NAME_LENGTH + 1),
+            ("owner_notes", MAX_OWNER_NOTES_LENGTH + 1),
+        ]
+
+        with TestClient(self.main_module.app) as client:
+            for field_name, length in overlong_fields:
+                with self.subTest(field=field_name):
+                    response = client.post(
+                        f"/local/shadow-reviews/{stored_message_id}/annotate",
+                        content=f"{field_name}=" + ("x" * length),
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    )
+                    self.assertEqual(response.status_code, 422)
+
     def test_shadow_review_form_post_redirects_back_to_ui(self):
         stored_message_id = self._seed_shadow_message()
 
@@ -257,10 +294,10 @@ class ShadowReviewRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    def test_shadow_review_routes_reject_non_local_client(self):
+    def test_shadow_review_routes_reject_missing_token_from_non_local_client(self):
         self._seed_shadow_message()
 
-        with TestClient(self.main_module.app, client=("203.0.113.10", 50000)) as client:
+        with TestClient(self.main_module.app, client=("203.0.113.10", 50000), headers={}) as client:
             list_response = client.get("/local/shadow-reviews")
             ui_response = client.get("/local/shadow-reviews/ui")
             annotate_response = client.post(
@@ -268,9 +305,9 @@ class ShadowReviewRouteTests(unittest.TestCase):
                 json={"needs_review_ok": True},
             )
 
-        self.assertEqual(list_response.status_code, 404)
-        self.assertEqual(ui_response.status_code, 404)
-        self.assertEqual(annotate_response.status_code, 404)
+        self.assertEqual(list_response.status_code, 401)
+        self.assertEqual(ui_response.status_code, 401)
+        self.assertEqual(annotate_response.status_code, 401)
 
 
 if __name__ == "__main__":

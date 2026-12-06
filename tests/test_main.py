@@ -1,11 +1,29 @@
+import asyncio
 import importlib
+import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+LOCAL_REVIEW_TEST_HEADERS = {
+    "Authorization": "Basic cmV2aWV3OnRlc3QtbG9jYWwtcmV2aWV3LXRva2Vu"
+}
+
+
+class AuthorizedTestClient(TestClient):
+    def __init__(self, app, **kwargs):
+        kwargs.setdefault("headers", LOCAL_REVIEW_TEST_HEADERS)
+        super().__init__(app, **kwargs)
+
+
+TestClient = AuthorizedTestClient
 
 
 class WebhookRouteTests(unittest.TestCase):
@@ -20,6 +38,7 @@ class WebhookRouteTests(unittest.TestCase):
                 "DATABASE_PATH",
                 "BALE_REPLY_TEXT",
                 "BALE_WEBHOOK_SECRET",
+                "BALE_LOCAL_REVIEW_TOKEN",
             )
         }
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -33,6 +52,7 @@ class WebhookRouteTests(unittest.TestCase):
         os.environ["DATABASE_PATH"] = "test.db"
         os.environ["BALE_REPLY_TEXT"] = "سلام حسین جان!"
         os.environ["BALE_WEBHOOK_SECRET"] = "test-secret"
+        os.environ["BALE_LOCAL_REVIEW_TOKEN"] = "test-local-review-token"
 
         import app.main as main_module
 
@@ -76,6 +96,45 @@ class WebhookRouteTests(unittest.TestCase):
             connection.close()
 
         self.assertEqual(row, ("demo-chat", "123", "Hello pharmacy"))
+
+    def test_webhook_runs_sync_processing_outside_the_event_loop_thread(self):
+        event_loop_thread = threading.get_ident()
+        processing_threads = []
+
+        async def receive():
+            return {
+                "type": "http.request",
+                "body": json.dumps(self._payload()).encode("utf-8"),
+                "more_body": False,
+            }
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/webhook/bale/test-secret",
+                "headers": [],
+                "query_string": b"",
+                "server": ("testserver", 80),
+                "client": ("testclient", 123),
+                "scheme": "http",
+                "http_version": "1.1",
+            },
+            receive,
+        )
+
+        def record_processing_thread(update):
+            processing_threads.append(threading.get_ident())
+            return {"ok": True, "update_received": bool(update)}
+
+        with patch.object(
+            self.main_module, "route_update", side_effect=record_processing_thread
+        ):
+            result = asyncio.run(self.main_module.bale_webhook("test-secret", request))
+
+        self.assertEqual(result, {"ok": True, "update_received": True})
+        self.assertEqual(len(processing_threads), 1)
+        self.assertNotEqual(processing_threads[0], event_loop_thread)
 
     def test_webhook_response_does_not_include_admin_notification_text(self):
         os.environ["BALE_ENABLE_ADMIN_NOTIFICATIONS"] = "true"
@@ -143,22 +202,32 @@ class WebhookRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"pending_reviews": []})
 
-    def test_pending_reviews_endpoint_rejects_non_local_client(self):
-        with TestClient(self.main_module.app, client=("203.0.113.10", 50000)) as client:
+    def test_pending_reviews_endpoint_rejects_missing_token_from_non_local_client(self):
+        with TestClient(self.main_module.app, client=("203.0.113.10", 50000), headers={}) as client:
             response = client.get("/local/reviews/pending")
 
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["detail"], "Not Found")
+        self.assertEqual(response.status_code, 401)
 
-    def test_pending_reviews_endpoint_rejects_forwarded_public_client(self):
+    def test_authenticated_review_endpoint_works_behind_header_stripping_proxy(self):
+        with TestClient(self.main_module.app, client=("127.0.0.1", 50000)) as client:
+            response = client.get("/local/reviews/pending")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_review_endpoint_rejects_missing_token_even_when_proxy_strips_forwarded_headers(self):
+        with TestClient(self.main_module.app, headers={}) as client:
+            response = client.get("/local/reviews/pending")
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_authenticated_pending_reviews_works_with_forwarded_header(self):
         with TestClient(self.main_module.app) as client:
             response = client.get(
                 "/local/reviews/pending",
                 headers={"X-Forwarded-For": "203.0.113.10"},
             )
 
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["detail"], "Not Found")
+        self.assertEqual(response.status_code, 200)
 
     def test_pending_review_item_can_be_marked_reviewed(self):
         with TestClient(self.main_module.app) as client:
@@ -213,7 +282,7 @@ class WebhookRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "Not Found")
 
-    def test_mark_reviewed_endpoint_rejects_forwarded_public_client(self):
+    def test_authenticated_mark_reviewed_works_with_forwarded_header(self):
         with TestClient(self.main_module.app) as client:
             webhook_response = client.post(
                 "/webhook/bale/test-secret",
@@ -226,8 +295,7 @@ class WebhookRouteTests(unittest.TestCase):
                 headers={"X-Forwarded-For": "203.0.113.10"},
             )
 
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["detail"], "Not Found")
+        self.assertEqual(response.status_code, 200)
 
         connection = sqlite3.connect("test.db")
         try:
@@ -238,7 +306,7 @@ class WebhookRouteTests(unittest.TestCase):
         finally:
             connection.close()
 
-        self.assertEqual(row, ("pending",))
+        self.assertEqual(row, ("reviewed",))
 
     def test_mark_reviewed_endpoint_returns_404_for_missing_item(self):
         with TestClient(self.main_module.app) as client:
@@ -313,11 +381,10 @@ class WebhookRouteTests(unittest.TestCase):
             self.assertEqual(after_review_stats["pending_reviews"], 0)
             self.assertEqual(after_review_stats["reviewed"], 1)
 
-    def test_review_stats_endpoint_rejects_non_local_client(self):
-        with TestClient(self.main_module.app, client=("203.0.113.10", 50000)) as client:
+    def test_review_stats_endpoint_rejects_missing_token_from_non_local_client(self):
+        with TestClient(self.main_module.app, client=("203.0.113.10", 50000), headers={}) as client:
             response = client.get("/local/reviews/stats")
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["detail"], "Not Found")
+        self.assertEqual(response.status_code, 401)
 
     def test_annotate_shadow_review_rejects_invalid_json_with_400(self):
         with TestClient(self.main_module.app) as client:
@@ -328,6 +395,16 @@ class WebhookRouteTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["detail"], "Invalid JSON payload")
+
+    def test_annotate_shadow_review_rejects_invalid_form_utf8_with_400(self):
+        with TestClient(self.main_module.app, raise_server_exceptions=False) as client:
+            response = client.post(
+                "/local/shadow-reviews/1/annotate",
+                content=b"\xff",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"], "Invalid form encoding")
 
     def test_annotate_shadow_review_rejects_invalid_schema_with_422(self):
         with TestClient(self.main_module.app) as client:

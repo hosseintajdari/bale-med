@@ -180,6 +180,53 @@ class HandlerTests(unittest.TestCase):
         self.assertIn("داروساز", result["reply_result"]["text"])
         self.assertEqual(row, ("demo-chat", "123", "Hello pharmacy"))
 
+    def test_local_intake_review_and_duplicate_invariants(self):
+        original_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            try:
+                os.chdir(temp_dir)
+                with patch.dict(
+                    os.environ,
+                    {
+                        "DATABASE_PATH": "boundary.db",
+                        "BALE_ENABLE_SENDING": "false",
+                        "BALE_ENABLE_LLM": "false",
+                        "BALE_STORE_RAW_UPDATES": "false",
+                        "BALE_ENABLE_ADMIN_NOTIFICATIONS": "false",
+                    },
+                ), patch("urllib.request.urlopen") as network:
+                    init_db()
+                    cases = [
+                        ("دوز دارو", "pharmacist_review_required"),
+                        ("بارداری", "pharmacist_review_required"),
+                        ("دارو برای کودک", "pharmacist_review_required"),
+                        ("تنگی نفس", "er_urgent_redline"),
+                    ]
+                    for index, (text, _) in enumerate(cases, start=1):
+                        payload = {
+                            "update_id": index,
+                            "message": {"chat": {"id": "synthetic"}, "text": text},
+                            "extra": "never persist raw update",
+                        }
+                        first = route_update(payload)
+                        duplicate = route_update(payload)
+                        self.assertTrue(first["message_inserted"])
+                        self.assertTrue(first["reply_result"]["skipped"])
+                        self.assertTrue(duplicate["duplicate_delivery"])
+                        self.assertFalse(duplicate["message_inserted"])
+                    network.assert_not_called()
+                    with sqlite3.connect("boundary.db") as connection:
+                        rows = connection.execute(
+                            "SELECT text, needs_review, review_reason, review_status, raw_update "
+                            "FROM incoming_messages ORDER BY id"
+                        ).fetchall()
+                    self.assertEqual(len(rows), len(cases))
+                    for row, (text, reason) in zip(rows, cases, strict=True):
+                        self.assertEqual(row[:4], (text, 1, reason, "pending"))
+                        self.assertEqual(json.loads(row[4]), {"raw_update_storage": "disabled"})
+            finally:
+                os.chdir(original_cwd)
+
     def test_normal_text_returns_safe_intake_reply(self):
         result = self._route_text_message("I need help with a medicine question")
 

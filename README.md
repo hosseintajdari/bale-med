@@ -70,6 +70,7 @@ Notes:
 - Prefer `python3 -m uvicorn` if `uvicorn` is not on your PATH.
 - Keep `BALE_ENABLE_SENDING=false` for safe local dry-run behavior.
 - If `BALE_WEBHOOK_SECRET` is unset, the webhook returns HTTP 503 with a configuration message instead of processing the update.
+- Local header-authenticated webhook: `POST /webhook/bale` with `X-Webhook-Secret`. The legacy path is retained for compatibility; disable it with `BALE_WEBHOOK_LEGACY_PATH_ENABLED=false` only after verifying actual header delivery. See [API assumptions](docs/ASSUMPTIONS_BALE_API.md).
 - Run `./scripts/verify.sh` to execute the standard verification commands from the repo root.
 
 ## Milestone Map

@@ -38,6 +38,7 @@ class WebhookRouteTests(unittest.TestCase):
                 "DATABASE_PATH",
                 "BALE_REPLY_TEXT",
                 "BALE_WEBHOOK_SECRET",
+                "BALE_WEBHOOK_LEGACY_PATH_ENABLED",
                 "BALE_LOCAL_REVIEW_TOKEN",
             )
         }
@@ -96,6 +97,40 @@ class WebhookRouteTests(unittest.TestCase):
             connection.close()
 
         self.assertEqual(row, ("demo-chat", "123", "Hello pharmacy"))
+
+    def test_header_webhook_and_legacy_cutover(self):
+        os.environ["BALE_WEBHOOK_LEGACY_PATH_ENABLED"] = "false"
+        with TestClient(self.main_module.app) as client:
+            for path, headers in (
+                ("/webhook/bale/test-secret", {}),
+                ("/webhook/bale", {}),
+                ("/webhook/bale", {"X-Webhook-Secret": "wrong"}),
+                ("/webhook/bale", [("X-Webhook-Secret", "test-secret"),
+                                  ("X-Webhook-Secret", "wrong")]),
+            ):
+                with self.subTest(path=path, headers=headers):
+                    self.assertEqual(
+                        client.post(path, headers=headers, json=self._payload()).status_code, 404
+                    )
+            with sqlite3.connect("test.db") as connection:
+                count = connection.execute("SELECT COUNT(*) FROM incoming_messages").fetchone()[0]
+            self.assertEqual(count, 0)
+            result = client.post(
+                "/webhook/bale", headers={"X-Webhook-Secret": "test-secret"}, json=self._payload()
+            )
+            self.assertEqual(result.status_code, 200)
+            self.assertTrue(result.json()["reply_result"]["skipped"])
+        with sqlite3.connect("test.db") as connection:
+            count = connection.execute("SELECT COUNT(*) FROM incoming_messages").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_header_webhook_rejects_unconfigured_secret(self):
+        os.environ["BALE_WEBHOOK_SECRET"] = ""
+        with TestClient(self.main_module.app) as client:
+            response = client.post(
+                "/webhook/bale", headers={"X-Webhook-Secret": "test-secret"}, json=self._payload()
+            )
+        self.assertEqual(response.status_code, 503)
 
     def test_webhook_runs_sync_processing_outside_the_event_loop_thread(self):
         event_loop_thread = threading.get_ident()

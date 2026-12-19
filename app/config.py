@@ -23,6 +23,7 @@ class Settings:
     bale_llm_api_key: str
     bale_llm_model: str
     bale_llm_timeout_seconds: float
+    bale_webhook_legacy_path_enabled: bool = True
 
 
 def _to_bool(value: str | None, default: bool = False) -> bool:
@@ -75,4 +76,7 @@ def get_settings() -> Settings:
         bale_llm_api_key=os.getenv("BALE_LLM_API_KEY", ""),
         bale_llm_model=os.getenv("BALE_LLM_MODEL", "gpt-4o-mini"),
         bale_llm_timeout_seconds=_to_float(os.getenv("BALE_LLM_TIMEOUT_SECONDS"), default=10.0),
+        bale_webhook_legacy_path_enabled=_to_bool(
+            os.getenv("BALE_WEBHOOK_LEGACY_PATH_ENABLED"), default=True,
+        ),
     )

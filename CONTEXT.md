@@ -45,7 +45,7 @@ Ubiquitous language for issues, PRs, code, and agent chats. When a term is defin
 
 | Term | Meaning |
 | --- | --- |
-| **Webhook secret** | Path segment in `/webhook/bale/{secret}`; not a Bale signature. |
+| **Webhook secret** | Shared secret accepted in `X-Webhook-Secret` on `/webhook/bale` or the legacy path segment in `/webhook/bale/{secret}`; not a Bale signature. |
 | **Duplicate delivery** | Bale retries the same `update_id` or chat+message_id; stored once, no second reply. |
 | **Local-only endpoint** | Routes under `/local/*` — loopback only; blocked at Caddy in production. |
 

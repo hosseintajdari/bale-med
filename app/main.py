@@ -247,15 +247,27 @@ async def annotate_shadow_review(
     return result
 
 
+@app.post("/webhook/bale")
+async def bale_webhook_header(request: Request) -> dict[str, Any]:
+    supplied = request.headers.getlist("x-webhook-secret")
+    return await _process_bale_webhook(supplied[0] if len(supplied) == 1 else "", request)
+
+
 @app.post("/webhook/bale/{secret}")
 async def bale_webhook(secret: str, request: Request) -> dict[str, Any]:
+    if not get_settings().bale_webhook_legacy_path_enabled:
+        raise HTTPException(status_code=404, detail="Not Found")
+    return await _process_bale_webhook(secret, request)
+
+
+async def _process_bale_webhook(secret: str, request: Request) -> dict[str, Any]:
     settings = get_settings()
     if not settings.bale_webhook_secret:
         raise HTTPException(
             status_code=503,
             detail="BALE_WEBHOOK_SECRET is not configured. Copy .env.example to .env and set a webhook secret.",
         )
-    if secret != settings.bale_webhook_secret:
+    if not hmac.compare_digest(secret.encode("utf-8"), settings.bale_webhook_secret.encode("utf-8")):
         raise HTTPException(status_code=404, detail="Not Found")
     try:
         update = await request.json()

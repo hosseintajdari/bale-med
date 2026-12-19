@@ -19,6 +19,10 @@ This file is the canonical list of Bale API assumptions used by the MVP. Do not 
 3. If no stable key can be derived, the app still stores the message. It does not drop uncertain messages.
 4. When a duplicate key is recognized, the app returns the existing stored row id and does not insert a second row or prepare another reply.
 
+## Optional header authentication (local test scope)
+
+`POST /webhook/bale` accepts a single `X-Webhook-Secret` header with the configured secret. Both routes use constant-time byte comparison. The existing secret-path route remains enabled by default for provider compatibility. Set `BALE_WEBHOOK_LEGACY_PATH_ENABLED=false` only after independently verifying header delivery from Bale or a trusted ingress; no live provider capability is asserted here. Avoid logging secret-bearing paths and headers; rotate any legacy secret exposed in logs after an approved cutover.
+
 ## Not Yet Verified with Official Bale Documentation
 - Exact incoming webhook payload schema and required fields.
 - Whether top-level `update_id` exists in Bale webhook payloads.

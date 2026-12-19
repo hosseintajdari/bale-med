@@ -60,3 +60,5 @@ Ubiquitous language for issues, PRs, code, and agent chats. When a term is defin
 - Global patterns to adopt: [docs/research/triage-patterns-adoption-fa.md](docs/research/triage-patterns-adoption-fa.md)
 - Vision and future projects: [docs/VISION-AND-ROADMAP.md](docs/VISION-AND-ROADMAP.md)
 - Current milestone: [docs/agents/HANDOFF.md](docs/agents/HANDOFF.md)
+
+- Future pricing interface (local-only proposal, no integration): [pricing boundary](docs/PRICING_INTEGRATION_BOUNDARY.md)
